@@ -71,6 +71,7 @@
     '.gate-box input{width:100%;box-sizing:border-box;padding:13px 14px;border-radius:10px;border:1px solid rgba(255,255,255,.2);',
     'background:rgba(255,255,255,.05);color:#fff;font-size:15px;font-family:inherit;outline:none;text-align:center;letter-spacing:.08em}',
     '.gate-box input:focus{border-color:rgba(226,35,26,.8)}',
+    '.gate-box input.hidden{display:none}',
     '.gate-err{min-height:20px;margin:10px 0 0;font-size:12px;color:#ff8a85}',
     '.gate-btn{margin-top:10px;width:100%;padding:12px;border-radius:10px;border:1px solid #E2231A;background:#E2231A;',
     'color:#fff;font-size:14px;font-family:inherit;cursor:pointer}',
@@ -89,6 +90,7 @@
     '  <h2 id="gate-title">私人区域</h2>' +
     '  <p id="gate-tip">这里是我自己的工作台。请输入访问密码。</p>' +
     '  <input id="gate-pwd" type="password" autocomplete="current-password" placeholder="访问密码" spellcheck="false">' +
+    '  <input id="gate-pwd-new" class="hidden" type="password" autocomplete="new-password" placeholder="新密码（至少 8 位）" spellcheck="false" style="margin-top:10px">' +
     '  <div class="gate-err" id="gate-err"></div>' +
     '  <button class="gate-btn" id="gate-ok">解锁</button>' +
     '  <div class="gate-foot" id="gate-foot">' +
@@ -113,47 +115,57 @@
     document.getElementById('gate-err').textContent = '';
   }
   function err(msg) { document.getElementById('gate-err').textContent = msg || ''; }
+  function resetForm() {
+    mode = 'login';
+    document.getElementById('gate-title').textContent = '私人区域';
+    document.getElementById('gate-tip').textContent = '这里是我自己的工作台。请输入访问密码。';
+    document.getElementById('gate-pwd').placeholder = '访问密码';
+    document.getElementById('gate-pwd').classList.remove('hidden');
+    document.getElementById('gate-pwd-new').classList.add('hidden');
+    document.getElementById('gate-pwd').value = '';
+    document.getElementById('gate-pwd-new').value = '';
+    document.getElementById('gate-ok').textContent = '解锁';
+  }
 
   document.getElementById('gate-ok').addEventListener('click', doSubmit);
   document.getElementById('gate-pwd').addEventListener('keydown', function (e) { if (e.key === 'Enter') doSubmit(); });
   document.getElementById('gate-home').addEventListener('click', function () { location.href = '/'; });
-  document.getElementById('gate-change').addEventListener('click', function () {
-    if (!getToken()) { err('请先解锁，再修改密码'); return; }
+  function openChange() {
     mode = 'change';
     document.getElementById('gate-title').textContent = '修改密码';
-    document.getElementById('gate-tip').textContent = '依次输入旧密码和新密码（新密码至少 8 位），用空格隔开。';
-    document.getElementById('gate-pwd').placeholder = '旧密码 新密码';
+    document.getElementById('gate-tip').textContent = '旧密码验证身份，新密码至少 8 位。';
+    document.getElementById('gate-pwd').placeholder = '当前密码';
+    document.getElementById('gate-pwd-new').classList.remove('hidden');
     document.getElementById('gate-ok').textContent = '确认修改';
     err('');
     show();
-  });
+  }
+  document.getElementById('gate-change').addEventListener('click', openChange);
+  document.getElementById('gate-pwd-new').addEventListener('keydown', function (e) { if (e.key === 'Enter') doSubmit(); });
 
   function doSubmit() {
-    var val = document.getElementById('gate-pwd').value.trim();
     var btn = document.getElementById('gate-ok');
-    if (!val) return;
     btn.disabled = true; err('');
 
     if (mode === 'change') {
-      var parts = val.split(/\s+/);
-      if (parts.length !== 2) { err('请按「旧密码 新密码」的格式输入'); btn.disabled = false; return; }
-      call('change', { oldPassword: parts[0], newPassword: parts[1] }).then(function (j) {
+      var oldPwd = document.getElementById('gate-pwd').value;
+      var newPwd = document.getElementById('gate-pwd-new').value;
+      if (!oldPwd || !newPwd) { err('两栏都要填'); btn.disabled = false; return; }
+      if (newPwd.length < 8) { err('新密码至少 8 位'); btn.disabled = false; return; }
+      call('change', { oldPassword: oldPwd, newPassword: newPwd }).then(function (j) {
         btn.disabled = false;
         if (!j.ok) { err(j.error || '修改失败'); return; }
         setToken(j.token, j.expiresAt);
-        document.getElementById('gate-pwd').value = '';
-        mode = 'login';
-        document.getElementById('gate-title').textContent = '私人区域';
-        document.getElementById('gate-tip').textContent = '这里是我自己的工作台。请输入访问密码。';
-        document.getElementById('gate-pwd').placeholder = '访问密码';
-        btn.textContent = '解锁';
+        resetForm();
         hide();
         if (pendingResolve) { var r = pendingResolve; pendingResolve = null; r(true); }
-        alert('密码已修改，请用新密码解锁其他页面。');
+        alert('密码已修改。这台设备已自动用新密码解锁；其他设备下次打开时请用新密码。');
       });
       return;
     }
 
+    var val = document.getElementById('gate-pwd').value.trim();
+    if (!val) { btn.disabled = false; return; }
     call('login', { password: val }, false).then(function (j) {
       btn.disabled = false;
       if (!j.ok) { err(j.error || '验证失败'); return; }
@@ -217,6 +229,7 @@
     authQuery: authQuery,
     token: getToken,
     logout: logout,
+    changePassword: openChange,
     protectFetch: protectFetch,
     api: GATE_API
   };

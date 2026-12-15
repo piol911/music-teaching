@@ -111,7 +111,7 @@ footer .fmark{font-family:var(--mono);font-size:11px;letter-spacing:.1em}
   <header class="masthead">
     <span class="mark">XY<i>.</i>6300</span>
     <span class="mast-meta"><span>Index / 2026</span><span>Works &amp; Studio</span></span>
-    <span class="hd-acts"><button id="lockMgr" hidden>锁定工作台</button></span>
+    <span class="hd-acts"><button id="changePwd" hidden>改密码</button><button id="lockMgr" hidden>锁定工作台</button></span>
   </header>
 
   <div class="head">
@@ -176,6 +176,7 @@ function renderPrivate(items) {
   $('#privList').classList.add('on');
   $('#lockPanel').style.display = 'none';
   $('#lockMgr').hidden = false;
+  $('#changePwd').hidden = false;
 }
 renderPublic();
 
@@ -196,6 +197,7 @@ $('#unlockBtn').addEventListener('click', function () {
   });
 });
 $('#lockMgr').addEventListener('click', Gate.logout);
+$('#changePwd').addEventListener('click', Gate.changePassword);
 </script>
 </body>
 </html>
