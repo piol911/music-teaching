@@ -194,11 +194,28 @@
     </div>
 </div>
 
-<!-- 阿里云 OSS Web SDK（数据库 + 媒体存储） -->
-<script src="https://gosspublic.alicdn.com/aliyun-oss-sdk-6.20.0.min.js"></script>
-<!-- OSS 凭证配置（不提交 GitHub） -->
-<script src="oss-config.js"></script>
-<script src="data.js?v=20"></script>
-<script src="app.js?v=21"></script>
+<!-- 服务端门禁：验过令牌才加载音乐台应用，源码里没有密码 -->
+<script src="../assets/gate.js"></script>
+<script>
+Gate.ready().then(function (ok) {
+  if (!ok) return;                       // 没解锁就停在这里，音乐台应用根本不加载
+  var files = [
+    'https://gosspublic.alicdn.com/aliyun-oss-sdk-6.20.0.min.js',
+    'oss-config.js',
+    'data.js?v=20',
+    'app.js?v=21'
+  ];
+  // 串行插入：OSS SDK → 配置 → 数据 → 应用，保证依赖顺序
+  var i = 0;
+  (function next() {
+    if (i >= files.length) return;
+    var s = document.createElement('script');
+    s.src = files[i++];
+    s.onload = next;
+    s.onerror = next;                    // 某个失败也继续，避免整个卡死
+    document.body.appendChild(s);
+  })();
+});
+</script>
 </body>
 </html>

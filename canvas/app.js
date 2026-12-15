@@ -442,7 +442,14 @@ function setBox(dom, d) {
 
 /* 图片两条路：优先用 src（可能是 CDN 短链），没有 src 但有 imgId 时走云函数代读 */
 function imgProxyUrl(d) {
-  return (d && d.imgId) ? CLOUD_API + '?img=' + encodeURIComponent(d.imgId) : '';
+  if (!(d && d.imgId)) return '';
+  /* 图片走 <img src> 带不了 header，令牌用 ?t= 传（云函数同时接受 header / ?t） */
+  var tk = (window.Gate && Gate.token()) ? '&t=' + encodeURIComponent(Gate.token()) : '';
+  return CLOUD_API + '?img=' + encodeURIComponent(d.imgId) + tk;
+}
+function imgRetryUrl(imgId) {
+  var tk = (window.Gate && Gate.token()) ? '&t=' + encodeURIComponent(Gate.token()) : '';
+  return CLOUD_API + '?img=' + encodeURIComponent(imgId) + tk;
 }
 
 function buildEl(d) {
@@ -469,7 +476,7 @@ function buildEl(d) {
     img.onerror = () => {
       if (!d.imgId || img.dataset.retried) return;
       img.dataset.retried = '1';
-      img.src = CLOUD_API + '?img=' + encodeURIComponent(d.imgId);
+      img.src = imgRetryUrl(d.imgId);
     };
     body.appendChild(img);
   } else if (d.type === 'video') {

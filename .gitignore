@@ -4,3 +4,8 @@ node_modules/
 
 # 阿里云 OSS 真实凭证（用户通过 GitHub web UI 上传，不进入 git 历史）
 oss-keys.js
+
+# 云函数凭证/环境配置：含 JWT 密钥与密码哈希，绝不进公开仓库
+cloudbase/cloudbaserc.json
+site-gate/cloudbaserc.json
+*.env

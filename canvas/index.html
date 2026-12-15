@@ -322,6 +322,17 @@
 
 <input type="file" id="fileInput" accept="image/*" multiple hidden>
 
-<script src="app.js?v=1794121641"></script>
+<!-- 服务端门禁：验过令牌才加载画布应用。源码里没有密码，翻源码也绕不过 -->
+<script src="../assets/gate.js"></script>
+<script>
+Gate.ready().then(function (ok) {
+  if (!ok) return;                       // 没解锁就停在这里，画布应用根本不加载
+  /* 画布所有 fetch 自动带令牌，否则数据接口会 401 */
+  Gate.protectFetch('art-d9giyyspp3921f818-1312774719.ap-shanghai.app.tcloudbase.com');
+  var s = document.createElement('script');
+  s.src = 'app.js?v=1794121641';
+  document.body.appendChild(s);
+});
+</script>
 </body>
 </html>
