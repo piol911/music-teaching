@@ -1,66 +1,47 @@
 /* ============================================================
-   笔记附件的云端存放：阿里云 OSS
-   - 桶：music-teaching-media（与音乐台同一个桶）
-   - 前缀：notes/attachments/<id>   —— 与音乐台的文件互不干扰
-   - 上传前正文已在 app.js 里加密（AES-256-GCM），OSS 上只有密文
-   - 钥匙沿用音乐台那把 RAM 钥匙（存放在该桶的 oss-keys.js，运行时拉取）
+   笔记附件的云端存放：阿里云 OSS（桶 music-teaching-media，前缀 notes/attachments/）
+   —— 2026-12-28 起桶为私有，页面里不再放 AK：一律经 CloudBase /gate 的签名网关
+      · 上传：POST signPut 拿 10 分钟临时链接 → PUT 密文
+      · 读取：GET /gate?t=<令牌>&key=<键>（302 到临时签名链接）→ arrayBuffer
+      · 删除：POST delete
+   用「笔记登录令牌」鉴权 —— 网关只放行 notes/attachments/ 前缀。
    ============================================================ */
 (function (root) {
   'use strict';
 
-  const BUCKET = 'music-teaching-media';
-  const REGION = 'oss-cn-chengdu';
+  const GATEWAY = 'https://art-d9giyyspp3921f818-1312774719.ap-shanghai.app.tcloudbase.com/gate';
   const PREFIX = 'notes/attachments/';
-  const KEYS_URL = `https://${BUCKET}.${REGION}.aliyuncs.com/oss-keys.js`;
+  const TOKEN_KEY = 'xy6300.notes.session';
 
-  let keysPromise = null;
-
-  async function loadKeys() {
-    if (keysPromise) return keysPromise;
-    keysPromise = (async () => {
-      const res = await fetch(KEYS_URL + '?_=' + Date.now(), { cache: 'no-store' });
-      if (!res.ok) throw new Error('拿不到 OSS 凭证（HTTP ' + res.status + '）');
-      const text = await res.text();
-      const id = /accessKeyId\s*:\s*['"]([^'"]+)['"]/.exec(text);
-      const secret = /accessKeySecret\s*:\s*['"]([^'"]+)['"]/.exec(text);
-      if (!id || !secret) throw new Error('OSS 凭证格式不对');
-      return { accessKeyId: id[1], accessKeySecret: secret[1] };
-    })().catch(err => { keysPromise = null; throw err; });
-    return keysPromise;
+  function token() {
+    try {
+      const s = JSON.parse(localStorage.getItem(TOKEN_KEY) || 'null');
+      return (s && s.token) || '';
+    } catch (e) { return ''; }
   }
-
-  /* OSS V1 签名：PUT 需要，读取走公开 URL 不用签 */
-  async function signPut(key, contentType, expires) {
-    const { accessKeyId, accessKeySecret } = await loadKeys();
-    const stringToSign = ['PUT', '', contentType || 'application/octet-stream', String(expires), `/${BUCKET}/${key}`].join('\n');
-    const enc = new TextEncoder();
-    const cryptoKey = await crypto.subtle.importKey(
-      'raw', enc.encode(accessKeySecret), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']
-    );
-    const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(stringToSign));
-    const b64 = btoa(String.fromCharCode(...new Uint8Array(sig)));
-    return `https://${BUCKET}.${REGION}.aliyuncs.com/${key}`
-      + `?OSSAccessKeyId=${encodeURIComponent(accessKeyId)}`
-      + `&Expires=${expires}&Signature=${encodeURIComponent(b64)}`;
-  }
-
+  function attachmentKey(id) { return PREFIX + id; }
+  function encKey(key) { return String(key).split('/').map(encodeURIComponent).join('/'); }
   function objectUrl(key) {
-    return `https://${BUCKET}.${REGION}.aliyuncs.com/${key}`;
+    return GATEWAY + '?t=' + encodeURIComponent(token()) + '&key=' + encKey(key);
   }
 
-  function attachmentKey(id) {
-    return PREFIX + id;
+  async function api(action, payload) {
+    const res = await fetch(GATEWAY, {
+      method: 'POST', cache: 'no-store',
+      headers: Object.assign({ 'Content-Type': 'application/json' }, token() ? { Authorization: 'Bearer ' + token() } : {}),
+      body: JSON.stringify(Object.assign({ action }, payload || {}))
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* 忽略非 JSON */ }
+    if (!res.ok || !data || data.ok === false) throw new Error((data && data.error) || ('签名网关返回 ' + res.status));
+    return data;
   }
 
   async function putAttachment(id, bytes, contentType) {
     const key = attachmentKey(id);
-    const expires = Math.floor(Date.now() / 1000) + 600;   // 10 分钟内有效
-    const url = await signPut(key, contentType, expires);
-    const res = await fetch(url, {
-      method: 'PUT',
-      headers: { 'Content-Type': contentType || 'application/octet-stream' },
-      body: bytes
-    });
+    const type = contentType || 'application/octet-stream';
+    const signed = await api('signPut', { key, contentType: type });
+    const res = await fetch(signed.url, { method: 'PUT', headers: { 'Content-Type': type }, body: bytes });
     if (!res.ok) throw new Error('OSS 上传失败：HTTP ' + res.status);
     return { key, url: objectUrl(key) };
   }
@@ -72,20 +53,7 @@
   }
 
   async function deleteAttachment(id) {
-    // 桶是公开读、需要签名删；这里只做尽力而为，失败不影响本机删除
-    try {
-      const { accessKeyId, accessKeySecret } = await loadKeys();
-      const key = attachmentKey(id);
-      const expires = Math.floor(Date.now() / 1000) + 600;
-      const stringToSign = ['DELETE', '', '', String(expires), `/${BUCKET}/${key}`].join('\n');
-      const enc = new TextEncoder();
-      const cryptoKey = await crypto.subtle.importKey(
-        'raw', enc.encode(accessKeySecret), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']
-      );
-      const sig = await crypto.subtle.sign('HMAC', cryptoKey, enc.encode(stringToSign));
-      const b64 = btoa(String.fromCharCode(...new Uint8Array(sig)));
-      await fetch(`${objectUrl(key)}?OSSAccessKeyId=${encodeURIComponent(accessKeyId)}&Expires=${expires}&Signature=${encodeURIComponent(b64)}`, { method: 'DELETE' });
-    } catch (e) { /* 忽略：云端副本留着也没关系，反正内容是密文 */ }
+    try { await api('delete', { keys: [attachmentKey(id)] }); } catch (e) { /* 尽力而为 */ }
   }
 
   root.NotesOSS = { putAttachment, getAttachment, deleteAttachment, attachmentKey, objectUrl };
