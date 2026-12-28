@@ -5,6 +5,16 @@
    - 写策略：last-write-wins（单用户多设备够用）
    ============================================ */
 
+/* ============================================================
+   ⛔ 云存储总闸（2026-12-28 起）
+   阿里云账号欠费处理中，OSS 已停服。这里先关死，保证：
+   - 站点不再向 OSS 发任何请求（避免恢复后又被计费）
+   - 页面只显示空框架 + 一句说明，不再刷错误
+   ⚠️ 恢复前必须先做安全加固：那把 RAM 钥匙曾在公开的 oss-keys.js 里，
+      任何人拿到都能读写这个桶。不要只把这里改回 false 就上线。
+   ============================================================ */
+const OSS_PAUSED = true;
+
 // ====== 数据库对象 key（OSS 上唯一文件） ======
 const DB_OBJECT_KEY = 'db/app.json';
 
@@ -15,6 +25,7 @@ const STORAGE_BUCKET = 'media';
 let ossClient = null;
 
 function getOSSClient() {
+    if (OSS_PAUSED) throw new Error('云存储已暂停（正在处理阿里云欠费与安全加固）');
     if (ossClient) return ossClient;
     if (typeof OSS === 'undefined') {
         throw new Error('OSS SDK 未加载，请检查 index.html 是否引入 aliyun-oss-sdk');
@@ -2498,8 +2509,8 @@ async function init() {
         }
     });
 
-    // 先异步加载阿里云 OSS 凭证（从同目录 oss-keys.js）
-    if (typeof loadOSSKeys === 'function') {
+    // 先异步加载阿里云 OSS 凭证（从同目录 oss-keys.js）—— 总闸关着时跳过
+    if (!OSS_PAUSED && typeof loadOSSKeys === 'function') {
         await loadOSSKeys();
     }
 
@@ -2517,7 +2528,11 @@ async function init() {
     } catch (e) {
         console.error('加载失败:', e);
         var msg = (e && (e.message || e.errorMessage || e.errMsg)) || String(e);
-        showToast('数据加载失败：' + String(msg).slice(0, 100), 'error');
+        if (OSS_PAUSED) {
+            showToast('云端数据已暂停访问：阿里云账号欠费处理中，课件暂时不可用', 'error');
+        } else {
+            showToast('数据加载失败：' + String(msg).slice(0, 100), 'error');
+        }
     }
     applySiteTexts();
     switchScreen('dashboard-screen');
