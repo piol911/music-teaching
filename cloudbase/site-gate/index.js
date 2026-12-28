@@ -24,13 +24,14 @@
  */
 const crypto = require('node:crypto');
 const cloudbase = require('@cloudbase/node-sdk');
+const oss = require('./oss-gateway');   // 私有桶签名网关（/gate 同一路由，见 oss-gateway.js）
 
 const app = cloudbase.init({ env: cloudbase.SYMBOL_CURRENT_ENV });
 const db = app.database();
 const TOKEN_TTL = 12 * 60 * 60;                 // 12 小时
 const ACCOUNT_DOC = '__account__';
 const SEC_COLLECTION = 'site_gate';
-const MAX_BODY = 8000;
+const MAX_BODY = 40000;
 const ALLOWED_ORIGINS = new Set([
   'https://www.xy6300.cc',
   'https://xy6300.cc',
@@ -197,12 +198,35 @@ exports.main = async function main(event) {
     return { statusCode: 403, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ok: false, error: 'Origin not allowed' }) };
   }
   if (methodOf(event) === 'OPTIONS') return reply(204, {}, origin);
+
+  /* 媒体读取（<img>/<video> 或 fetch）：GET /gate?t=<令牌>&key=<对象键> → 302 到临时签名链接 */
+  if (methodOf(event) === 'GET' || methodOf(event) === 'HEAD') {
+    const q = oss.queryOf(event);
+    const tk = String(q.t || '');
+    const auth = verifyToken(tk) ? { kind: 'gate' } : (oss.verifyNotesToken(tk) ? { kind: 'notes' } : null);
+    if (!auth) return { statusCode: 403, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': origin || '*' }, body: JSON.stringify({ ok: false, error: 'forbidden' }) };
+    return oss.mediaRedirect(q.key, auth, origin, methodOf(event) === 'HEAD');
+  }
+
   if (methodOf(event) !== 'POST') return reply(405, { ok: false, error: 'Method not allowed' }, origin);
   if (typeof event.body === 'string' && event.body.length > MAX_BODY) return reply(413, { ok: false, error: '请求过大' }, origin);
 
   try {
     const body = bodyOf(event);
     const action = String(body.action || '');
+
+    /* 私有桶签名网关：signGet / signPut / list / delete（认门禁令牌，也认笔记令牌） */
+    if (action === 'signGet' || action === 'signPut' || action === 'list' || action === 'delete') {
+      const tk = tokenFrom(event, body);
+      const auth = verifyToken(tk) ? { kind: 'gate' } : (oss.verifyNotesToken(tk) ? { kind: 'notes' } : null);
+      if (!auth) return reply(401, { ok: false, error: '需要有效的令牌' }, origin);
+      try {
+        return reply(200, await oss.run(action, body, auth), origin);
+      } catch (e) {
+        console.error(e);
+        return reply(e.statusCode || 500, { ok: false, error: e.statusCode ? e.message : '云存储网关错误' }, origin);
+      }
+    }
 
     if (action === 'login') {
       await enforceRate(event);
