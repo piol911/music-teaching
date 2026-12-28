@@ -2508,4 +2508,6 @@ async function init() {
     renderDashboard();
 }
 
-document.addEventListener('DOMContentLoaded', init);
+/* 脚本是门禁通过后才动态插入的：那时 DOMContentLoaded 往往已经过去，直接跑 init */
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', init);
+else init();
