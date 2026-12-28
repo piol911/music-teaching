@@ -1,59 +1,52 @@
 /* ============================================
-   阿里云 OSS 配置（公共骨架，不含凭证）
-   ============================================
-   凭证放在 oss-keys.js（被 .gitignore 忽略）
-   部署时 oss-keys.js 必须放在本文件同目录才能被加载
-
-   首次部署流程：
-   1. 在阿里云 RAM 创建子账号，仅授权本 Bucket 的
-      oss:PutObject / GetObject / DeleteObject / ListObjects / HeadObject
-   2. 拿到 AccessKey ID 与 Secret
-   3. 参考 oss-keys.template.js 填写凭证，保存为 oss-keys.js
-   4. 通过 GitHub web UI 上传 oss-keys.js 到仓库根目录
-      （网页编辑 → Add file → Upload files）
-
-   性能优化：
-   - 启用 CDN 后访问会更快（国内每个省会城市一个节点）
-   - 在 cdnDomain 填入你的 CDN 加速域名，所有图片视频将走 CDN
+   云存储访问配置（2026-12-28 起：服务端签名网关）
+   ------------------------------------------------------------
+   - 桶 music-teaching-media 已设为「私有」，页面里不再放任何阿里云密钥
+   - 所有读写都经过 CloudBase 云函数 site-gate 里的签名网关：
+       POST  {action: signGet | signPut | list | delete}   （Authorization: Bearer <站点门禁令牌>）
+       GET   /gate?t=<令牌>&key=<对象键>  → 302 跳转到临时签名链接（给 <img>/<video> 用）
+   - 令牌来自 ../assets/gate.js（localStorage: xy6300.gate.token，12 小时有效）
    ============================================ */
+(function () {
+    'use strict';
 
-const OSS_CONFIG = {
-    region: 'oss-cn-chengdu',           // Bucket 地域
-    bucket: 'music-teaching-media',     // Bucket 名称
-    cdnDomain: '',                      // 可选 CDN 加速域名
-    // 凭证占位：由 loadOSSKeys() 从同目录 oss-keys.js 读取
-    accessKeyId: '',
-    accessKeySecret: ''
-};
+    var GATEWAY = 'https://art-d9giyyspp3921f818-1312774719.ap-shanghai.app.tcloudbase.com/gate';
+    var TOKEN_LS = 'xy6300.gate.token';
+    /* 旧数据里存的绝对地址（https://<bucket>.<region>.aliyuncs.com/<key>） */
+    var ABS_RE = /^https?:\/\/music-teaching-media\.oss-cn-chengdu\.aliyuncs\.com\/(.+)$/;
+    /* 存在 OSS 桶里的目录前缀（仓库里自带的 media/… 是站点同源文件，不在此列） */
+    var OSS_PREFIX_RE = /^(images|videos|audios|audio|covers|notes)\//;
 
-// 异步加载凭证：优先同目录 oss-keys.js，404 时回退到 OSS 上的 oss-keys.js
-const OSS_KEYS_FALLBACK_URL = 'https://music-teaching-media.oss-cn-chengdu.aliyuncs.com/oss-keys.js';
-
-function parseKeysFromText(text) {
-    const m = text.match(/accessKeyId\s*[:=]\s*['"]([^'"]+)['"]/);
-    const s = text.match(/accessKeySecret\s*[:=]\s*['"]([^'"]+)['"]/);
-    if (m) OSS_CONFIG.accessKeyId = m[1];
-    if (s) OSS_CONFIG.accessKeySecret = s[1];
-}
-
-async function loadOSSKeys() {
-    if (OSS_CONFIG.accessKeyId) return;
-
-    // 1) 先试同目录 oss-keys.js（GitHub Pages 上不存在时是 404）
-    try {
-        const resp = await fetch('oss-keys.js?_=' + Date.now());
-        if (resp.ok) parseKeysFromText(await resp.text());
-    } catch (e) { /* ignore */ }
-
-    // 2) 回退：从 OSS bucket 根目录拉取（跨域已被 OSS CORS 规则放行）
-    if (!OSS_CONFIG.accessKeyId) {
-        try {
-            const resp = await fetch(OSS_KEYS_FALLBACK_URL + '?_=' + Date.now());
-            if (resp.ok) parseKeysFromText(await resp.text());
-        } catch (e) { /* ignore */ }
+    function token() {
+        try { return localStorage.getItem(TOKEN_LS) || ''; } catch (e) { return ''; }
     }
 
-    if (!OSS_CONFIG.accessKeyId || !OSS_CONFIG.accessKeySecret) {
-        console.error('阿里云 OSS 凭证缺失：本地与 OSS 均未找到 oss-keys.js');
+    function encodeKey(key) {
+        return String(key).split('/').map(encodeURIComponent).join('/');
     }
-}
+
+    /* 对象键 → 网关媒体地址（带门禁令牌；令牌放前面，键放最后，方便 <video> 识别扩展名） */
+    function mediaUrl(key) {
+        return GATEWAY + '?t=' + encodeURIComponent(token()) + '&key=' + encodeKey(key);
+    }
+
+    /* 任意存储值 → 可直接放进 src 的地址；外链 / 仓库内相对路径（media/…）原样返回 */
+    function displayUrl(value) {
+        if (!value || typeof value !== 'string') return value;
+        var m = ABS_RE.exec(value);
+        if (m) return mediaUrl(m[1]);
+        if (OSS_PREFIX_RE.test(value)) return mediaUrl(value);
+        return value;
+    }
+
+    /* 网关地址 → 对象键（保存回 OSS 时用） */
+    function keyOfUrl(value) {
+        if (typeof value !== 'string') return value;
+        if (value.indexOf(GATEWAY) !== 0) return value;
+        var m = /[?&]key=(.+)$/.exec(value);
+        if (!m) return value;
+        try { return decodeURIComponent(m[1]); } catch (e) { return m[1]; }
+    }
+
+    window.OSS_GATE = { GATEWAY: GATEWAY, token: token, mediaUrl: mediaUrl, displayUrl: displayUrl, keyOfUrl: keyOfUrl };
+})();
