@@ -5,96 +5,57 @@
    - 写策略：last-write-wins（单用户多设备够用）
    ============================================ */
 
-/* ============================================================
-   ⛔ 云存储总闸（2026-12-28 起）
-   阿里云账号欠费处理中，OSS 已停服。这里先关死，保证：
-   - 站点不再向 OSS 发任何请求（避免恢复后又被计费）
-   - 页面只显示空框架 + 一句说明，不再刷错误
-   ⚠️ 恢复前必须先做安全加固：那把 RAM 钥匙曾在公开的 oss-keys.js 里，
-      任何人拿到都能读写这个桶。不要只把这里改回 false 就上线。
-   ============================================================ */
-const OSS_PAUSED = true;
-
 // ====== 数据库对象 key（OSS 上唯一文件） ======
 const DB_OBJECT_KEY = 'db/app.json';
 
-// 兼容旧逻辑（OSS 已不用 bucket 名作为前缀，但仍保留以兼容部分数据）
-const STORAGE_BUCKET = 'media';
-
-// ====== 阿里云 OSS 客户端 ======
-let ossClient = null;
-
-function getOSSClient() {
-    if (OSS_PAUSED) throw new Error('云存储已暂停（正在处理阿里云欠费与安全加固）');
-    if (ossClient) return ossClient;
-    if (typeof OSS === 'undefined') {
-        throw new Error('OSS SDK 未加载，请检查 index.html 是否引入 aliyun-oss-sdk');
-    }
-    if (!OSS_CONFIG || !OSS_CONFIG.accessKeyId) {
-        throw new Error('OSS_CONFIG 未配置，请检查 oss-config.js');
-    }
-
-    const config = {
-        region: OSS_CONFIG.region,
-        bucket: OSS_CONFIG.bucket,
-        accessKeyId: OSS_CONFIG.accessKeyId,
-        accessKeySecret: OSS_CONFIG.accessKeySecret,
-        secure: true,
-        // 阿里云 SDK v6 需要 refreshSTSToken 间隔
-        refreshSTSTokenInterval: 300000
-    };
-
-    // 如果配置了 STS URL，使用 STS 模式（更安全）
-    if (OSS_CONFIG.stsUrl) {
-        config.stsTokenFn = async () => {
-            const res = await fetch(OSS_CONFIG.stsUrl);
-            if (!res.ok) throw new Error('STS 获取失败');
-            return await res.json();
-        };
-    }
-
-    ossClient = new OSS(config);
-    return ossClient;
+/* ============================================================
+   云存储访问（2026-12-28 起：服务端签名网关）
+   - 桶已改私有；页面里不再有任何阿里云密钥
+   - 读/写/列表/删除 都走 CloudBase 云函数 oss-gate（地址在 oss-config.js）
+   - 内存里的媒体地址是「网关临时地址」；存回 OSS 前会自动换回对象键
+   ============================================================ */
+function ossGate() {
+    if (!window.OSS_GATE) throw new Error('oss-config.js 未加载');
+    return window.OSS_GATE;
 }
 
-// 生成 OSS 文件的访问 URL
+async function ossApi(action, payload) {
+    const gate = ossGate();
+    const token = gate.token();
+    const res = await fetch(gate.GATEWAY, {
+        method: 'POST',
+        cache: 'no-store',
+        headers: Object.assign({ 'Content-Type': 'application/json' }, token ? { Authorization: 'Bearer ' + token } : {}),
+        body: JSON.stringify(Object.assign({ action: action }, payload || {}))
+    });
+    let data = null;
+    try { data = await res.json(); } catch (e) { /* 非 JSON */ }
+    if (!res.ok || !data || data.ok === false) {
+        const err = new Error((data && data.error) || ('云存储网关返回 ' + res.status));
+        err.status = res.status;
+        throw err;
+    }
+    return data;
+}
+
+// 生成 OSS 文件的访问 URL（内存里用；显示地址带门禁令牌，经网关 302 到临时签名链接）
 function ossUrl(objectKey) {
     if (!objectKey) return '';
-    // 已是完整 URL（http/https/data:），原样返回
-    if (/^(https?:|data:)/.test(objectKey)) return objectKey;
-    // CDN 域名优先
-    if (OSS_CONFIG.cdnDomain) {
-        return OSS_CONFIG.cdnDomain.replace(/\/$/, '') + '/' + objectKey.replace(/^\//, '');
-    }
-    // 默认 OSS 域名
-    return 'https://' + OSS_CONFIG.bucket + '.' + OSS_CONFIG.region + '.aliyuncs.com/' + objectKey.replace(/^\//, '');
+    return ossGate().displayUrl(objectKey);
 }
 
-// 判断 URL 是否来自 OSS（用于兼容旧 CloudBase URL 的判断）
+// 判断 URL 是否来自 OSS
 function isOSSUrl(url) {
     if (!url) return false;
-    return /^https?:\/\/[^/]*\.aliyuncs\.com/.test(url)
-        || (OSS_CONFIG.cdnDomain && url.indexOf(OSS_CONFIG.cdnDomain) === 0);
+    return url.indexOf(ossGate().GATEWAY) === 0 || /^https?:\/\/[^/]*\.aliyuncs\.com/.test(url);
 }
 
-// 列出 OSS 中所有文件（自动翻页）
+// 列出 OSS 中某个前缀下的文件（服务端汇总后返回）
 async function ossListAll(prefix) {
-    const client = getOSSClient();
-    const allFiles = [];
-    let continuationToken = null;
-
-    do {
-        const result = await client.list({
-            prefix: prefix || '',
-            'max-keys': 1000,
-            continuationToken: continuationToken || undefined,
-            delimiter: '/'
-        }, {});
-        if (result.objects) allFiles.push(...result.objects);
-        continuationToken = result.nextContinuationToken;
-    } while (continuationToken);
-
-    return allFiles;
+    const data = await ossApi('list', { prefix: prefix || '' });
+    return (data.objects || []).map(function (o) {
+        return { name: o.name, size: Number(o.size) || 0, lastModified: o.lastModified || '' };
+    });
 }
 
 // 计算 OSS 中某个前缀的总占用大小
@@ -107,18 +68,30 @@ async function ossGetFolderSize(prefix) {
     };
 }
 
-// 从 OSS URL 解析出 object key
+// 从各种 URL 解析出 object key
 function ossKeyFromUrl(url) {
     if (!url) return '';
-    // CDN 域名
-    if (OSS_CONFIG.cdnDomain && url.indexOf(OSS_CONFIG.cdnDomain) === 0) {
-        return url.substring(OSS_CONFIG.cdnDomain.length).replace(/^\//, '');
-    }
-    // OSS 默认域名 https://{bucket}.{region}.aliyuncs.com/{key}
-    const m = url.match(/^https?:\/\/[^/]+\/(.+)$/);
-    if (m) return m[1];
-    return '';
+    const gate = ossGate();
+    if (typeof url === 'string' && url.indexOf(gate.GATEWAY) === 0) return gate.keyOfUrl(url);
+    const m = String(url).match(/^https?:\/\/[^/]+\/(.+)$/);
+    return m ? m[1] : '';
 }
+
+/* 内存里的「网关地址」与存储里的「对象键 / 旧绝对地址」互转：
+   - 读出来 toDisplay：旧数据是 https://…aliyuncs.com/xxx 或对象键 → 网关地址
+   - 存回去 toStored ：网关地址 → 对象键（外链和仓库里的 media/… 原样保留） */
+function mapDeepStrings(value, fn) {
+    if (typeof value === 'string') return fn(value);
+    if (Array.isArray(value)) return value.map(function (v) { return mapDeepStrings(v, fn); });
+    if (value && typeof value === 'object') {
+        const out = {};
+        Object.keys(value).forEach(function (k) { out[k] = mapDeepStrings(value[k], fn); });
+        return out;
+    }
+    return value;
+}
+function toDisplayData(data) { return mapDeepStrings(data, function (s) { return ossGate().displayUrl(s); }); }
+function toStoredData(data) { return mapDeepStrings(data, function (s) { return ossGate().keyOfUrl(s); }); }
 
 // ====== 兼容占位（CloudBase 已废弃，调用返回错误以便排查遗留代码） ======
 const cbApp = null, cbAuth = null, cbDb = null, cbStorage = null;
@@ -129,11 +102,14 @@ let _saveQueue = Promise.resolve();
 async function saveAppData() {
     // 串行化保存：上一个 PUT 完成后才发起下一个
     _saveQueue = _saveQueue.then(async () => {
-        var client = getOSSClient();
-        var payload = JSON.stringify(appData);
-        await client.put(DB_OBJECT_KEY, new Blob([payload], { type: 'application/json' }), {
-            headers: { 'Content-Type': 'application/json', 'x-oss-forbid-overwrite': 'false' }
+        var payload = JSON.stringify(toStoredData(appData));
+        var signed = await ossApi('signPut', { key: DB_OBJECT_KEY, contentType: 'application/json' });
+        var res = await fetch(signed.url, {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: payload
         });
+        if (!res.ok) throw new Error('HTTP ' + res.status);
     }).catch(e => {
         console.error('保存到 OSS 失败：', e);
         showToast('云端保存失败：' + (e.message || '网络错误'), 'error');
@@ -402,13 +378,11 @@ function bindGalleryEvents(container) {
 // ====== 数据层：OSS 上 db/app.json 单文件数据库 ======
 async function loadData() {
     try {
-        var client = getOSSClient();
-        var result = await client.get(DB_OBJECT_KEY);
-        var text = '';
-        if (typeof result.content === 'string') text = result.content;
-        else if (result.content instanceof Blob) text = await result.content.text();
-        else text = result.content.toString();
-        var data = JSON.parse(text);
+        var signed = await ossApi('signGet', { keys: [DB_OBJECT_KEY] });
+        var res = await fetch(signed.urls[DB_OBJECT_KEY], { cache: 'no-store' });
+        if (res.status === 404) return null;          // 首次启动：还没有 db/app.json
+        if (!res.ok) throw new Error('HTTP ' + res.status);
+        var data = JSON.parse(await res.text());
         if (!data.units) data.units = [];
         if (!data.files) data.files = [];
         return data;
@@ -495,22 +469,26 @@ async function dbUpdatePassword(pwd) {
 }
 
 async function uploadFile(file, folder, onProgress) {
-    const client = getOSSClient();
     const ext = (file.name.split('.').pop() || 'bin').toLowerCase();
     const objectKey = folder + '/' + Date.now() + '-' + Math.random().toString(36).substr(2, 9) + '.' + ext;
+    const contentType = file.type || 'application/octet-stream';
 
-    const headers = {
-        'Content-Type': file.type || 'application/octet-stream',
-        'x-oss-forbid-overwrite': 'false'
-    };
-
-    const options = { headers: headers };
-    if (typeof onProgress === 'function') {
-        // 阿里云 OSS SDK 进度回调参数：{ loaded, total, percent }
-        options.progress = onProgress;
-    }
-
-    const result = await client.put(objectKey, file, options);
+    // 先拿一条 10 分钟有效的「签名上传链接」，再由浏览器直传 OSS（大文件不经过云函数）
+    const signed = await ossApi('signPut', { key: objectKey, contentType: contentType });
+    await new Promise(function (resolve, reject) {
+        var xhr = new XMLHttpRequest();
+        xhr.open('PUT', signed.url, true);
+        xhr.setRequestHeader('Content-Type', contentType);
+        if (typeof onProgress === 'function') {
+            xhr.upload.onprogress = function (ev) { onProgress(ev); };
+        }
+        xhr.onload = function () {
+            if (xhr.status >= 200 && xhr.status < 300) resolve();
+            else reject(new Error('上传失败：HTTP ' + xhr.status));
+        };
+        xhr.onerror = function () { reject(new Error('上传失败：网络错误')); };
+        xhr.send(file);
+    });
     return ossUrl(objectKey);
 }
 
@@ -2328,7 +2306,7 @@ async function deleteStorageFile(objectKey) {
     if (!confirm('确定删除该文件吗？\n删除后无法恢复，且引用此文件的内容将无法正常显示。')) return;
 
     try {
-        await getOSSClient().delete(objectKey);
+        await ossApi('delete', { keys: [objectKey] });
 
         // 同时清理课件里引用此 URL 的字段（图片/视频/音频）
         for (var i = 0; i < appData.units.length; i++) {
@@ -2509,12 +2487,7 @@ async function init() {
         }
     });
 
-    // 先异步加载阿里云 OSS 凭证（从同目录 oss-keys.js）—— 总闸关着时跳过
-    if (!OSS_PAUSED && typeof loadOSSKeys === 'function') {
-        await loadOSSKeys();
-    }
-
-    // 从云端加载数据，直接进入首页（无登录页）
+    // 从云端加载数据（走 oss-gate 签名网关），直接进入首页（无登录页）
     try {
         var loaded = await loadData();
         if (loaded === null) {
@@ -2522,17 +2495,13 @@ async function init() {
             await migrateDefaultData();
             loaded = await loadData();
         }
-        if (loaded) appData = loaded;
+        if (loaded) appData = toDisplayData(loaded);
         if (!appData.files) appData.files = [];
         dataReady = true;
     } catch (e) {
         console.error('加载失败:', e);
         var msg = (e && (e.message || e.errorMessage || e.errMsg)) || String(e);
-        if (OSS_PAUSED) {
-            showToast('云端数据已暂停访问：阿里云账号欠费处理中，课件暂时不可用', 'error');
-        } else {
-            showToast('数据加载失败：' + String(msg).slice(0, 100), 'error');
-        }
+        showToast('数据加载失败：' + String(msg).slice(0, 100), 'error');
     }
     applySiteTexts();
     switchScreen('dashboard-screen');
